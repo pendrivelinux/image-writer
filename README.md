@@ -113,6 +113,10 @@ The "Don't show this again" choice is stored in `%LOCALAPPDATA%\PendriveLinux Im
 
 PendriveLinux Image Writer was developed by Pendrive Linux with AI assistance (Claude, by Anthropic), the same way as PendriveLinux OS. Every change is reviewed, tested by the automatic tests in `tests/` and built and tested on Windows, macOS and Linux before release.
 
+## Bug reports and feedback
+
+This repository doesn't take issues or pull requests. For bug reports and feedback, please use the [official page](https://pendrivelinux.com/image-writer/).
+
 ## License
 
 GNU General Public License, version 2 or any later version (GPL-2.0-or-later), the same as YUMI and UUI. See `LICENSE`. `assets/Copying.txt` is what the disclaimer's "View full license" shows: the no-warranty notice, the credits for third-party parts, and the full license text.
