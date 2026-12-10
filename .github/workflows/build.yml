@@ -1,0 +1,137 @@
+# Builds the installer for Linux, Windows and macOS, and tests each one by writing a small
+# image to a real (virtual) disk: a loop device on Linux, a VHD on Windows, a RAM disk on macOS.
+# Push a tag like v1.0 to also attach the builds to a draft GitHub release.
+name: build
+
+# While the repository is private, builds only run when started by hand (Actions > build > Run workflow)
+# or when a version tag is pushed, to save the monthly build minutes (macOS minutes count 10x).
+# Once it's public (free builds), add these two lines under "on:" to build every change too:
+#   push: { branches: [main] }
+#   pull_request:
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04          # older glibc, so the file runs on more Linux versions
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y python3-tk python3-venv xvfb xz-utils dosfstools
+      - name: Unit tests (includes a write to a mounted loop device)
+        run: sudo python3 -W ignore -m unittest discover -s tests -v
+      - name: Build
+        run: ./build-linux.sh
+      - name: Window opens
+        timeout-minutes: 2
+        run: xvfb-run -a ./dist/pendrivelinux-image-writer --selftest
+      - name: End-to-end with the built file
+        timeout-minutes: 5
+        run: |
+          python3 tests/make_test_image.py "$RUNNER_TEMP/t.img.xz" 8
+          truncate -s 64M "$RUNNER_TEMP/disk.bin"
+          DEV=$(sudo losetup -f --show "$RUNNER_TEMP/disk.bin")
+          sudo mkfs.vfat "$DEV" && sudo mkdir -p /mnt/plx && sudo mount "$DEV" /mnt/plx
+          PLX_TEST_DRIVES=1 ./dist/pendrivelinux-image-writer --list | grep -q "$DEV"
+          sudo PLX_TEST_DRIVES=1 ./dist/pendrivelinux-image-writer --helper --image "$RUNNER_TEMP/t.img.xz" --drive "$DEV" --progress - | tail -3
+          ! grep -q /mnt/plx /proc/mounts
+          sudo python3 tests/verify_device.py "$DEV" "$RUNNER_TEMP/t.img.xz"
+          sudo losetup -d "$DEV"
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: release/* }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Unit tests
+        run: python -W ignore -m unittest discover -s tests -v
+      - name: Build
+        shell: cmd
+        run: build-windows.bat
+      - name: Window opens
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\pendrivelinux-image-writer.exe -ArgumentList '--selftest' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "selftest exit $($p.ExitCode)" }
+      - name: End-to-end on a VHD (with a drive letter, so locking and dismounting are tested)
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          python tests\make_test_image.py "$env:RUNNER_TEMP\t.img.xz" 8
+          $vhd = "$env:RUNNER_TEMP\test.vhdx"
+          @"
+          create vdisk file="$vhd" maximum=64 type=expandable
+          select vdisk file="$vhd"
+          attach vdisk
+          convert mbr
+          create partition primary
+          format fs=fat32 quick label=PLXTEST
+          assign letter=P
+          "@ | Set-Content "$env:RUNNER_TEMP\dp.txt"
+          diskpart /s "$env:RUNNER_TEMP\dp.txt"
+          $n = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number
+          Write-Host "VHD is disk $n"; Get-Disk -Number $n | Format-List Number,BusType,Size
+          $env:PLX_TEST_DRIVES = "1"
+          $prog = "$env:RUNNER_TEMP\progress.txt"
+          $p = Start-Process dist\pendrivelinux-image-writer.exe -Wait -PassThru -ArgumentList @(
+                 '--helper', '--image', "`"$env:RUNNER_TEMP\t.img.xz`"", '--drive', "PhysicalDrive$n", '--progress', "`"$prog`"")
+          Get-Content $prog | Select-Object -Last 3
+          if ($p.ExitCode -ne 0) { throw "writer exit $($p.ExitCode)" }
+          python tests\verify_device.py "\\.\PhysicalDrive$n" "$env:RUNNER_TEMP\t.img.xz"
+          if ($LASTEXITCODE -ne 0) { throw "verify failed" }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: release/* }
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]     # Apple silicon and Intel builds
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Unit tests
+        run: python -W ignore -m unittest discover -s tests -v
+      - name: Build
+        run: ./build-macos.sh
+      - name: Window opens
+        timeout-minutes: 2
+        run: '"dist/PendriveLinux Image Writer.app/Contents/MacOS/PendriveLinux Image Writer" --selftest'
+      - name: End-to-end on a RAM disk
+        timeout-minutes: 5
+        run: |
+          python tests/make_test_image.py "$RUNNER_TEMP/t.img.xz" 8
+          DEV=$(hdiutil attach -nomount ram://131072 | awk '{print $1; exit}')
+          diskutil eraseDisk FAT32 PLXTEST MBR "$DEV"
+          ID=${DEV#/dev/}
+          BIN="dist/PendriveLinux Image Writer.app/Contents/MacOS/PendriveLinux Image Writer"
+          PLX_TEST_DRIVES=1 PLX_TEST_DISK=$ID "$BIN" --list | grep -q "\"$ID\""
+          sudo PLX_TEST_DRIVES=1 PLX_TEST_DISK=$ID "$BIN" --helper --image "$RUNNER_TEMP/t.img.xz" --drive "$ID" --progress - | tail -3
+          sudo python tests/verify_device.py "/dev/r$ID" "$RUNNER_TEMP/t.img.xz"
+          hdiutil detach "$DEV" || true
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.os }}", path: release/* }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: release, merge-multiple: true }
+      - run: cd release && sha256sum * > SHA256SUMS && ls -l
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          draft: true
