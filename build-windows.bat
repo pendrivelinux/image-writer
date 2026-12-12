@@ -2,10 +2,10 @@
 rem SPDX-License-Identifier: GPL-2.0-or-later
 rem Copyright (C) 2026 Pendrive Linux. Developed with AI assistance (Claude); see README.md.
 rem Build release\pendrivelinux-image-writer-VERSION-windows.exe
-rem Needs Python 3.9+ from python.org (tick "tcl/tk and IDLE", it's on by default).
+rem Needs Python 3.12 from python.org (tick "tcl/tk and IDLE", it's on by default).
 cd /d "%~dp0"
-python -c "import tkinter" || (echo Tkinter is missing: reinstall Python with tcl/tk & exit /b 1)
-python -m venv .venv-build || exit /b 1
+py -3.12 -c "import tkinter" || (echo Python 3.12 with Tkinter not found: install 3.12 from python.org with tcl/tk & exit /b 1)
+py -3.12 -m venv --clear .venv-build || exit /b 1
 call .venv-build\Scripts\activate.bat
 python -m pip install --quiet --upgrade pip "pyinstaller>=6" || exit /b 1
 pyinstaller --noconfirm --clean --onefile --windowed --uac-admin ^
