@@ -418,6 +418,72 @@ class Drives(unittest.TestCase):
         self.assertEqual(W.human(512), "512 bytes")
 
 
+class Theme(unittest.TestCase):
+    """The light and dark palettes, and the light/dark choice."""
+
+    @staticmethod
+    def ratio(a, b):
+        def lum(h):
+            c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        hi, lo = sorted((lum(a), lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    def test_same_keys(self):
+        self.assertEqual(set(P.LIGHT), set(P.DARK))
+        self.assertTrue(set(P.REMAP) <= set(P.LIGHT))
+
+    def test_remap_colours_unique(self):
+        # switching themes recognises a plain widget's role by its colour, so these must differ in each palette
+        for pal in (P.LIGHT, P.DARK):
+            values = [pal[k].lower() for k in P.REMAP]
+            self.assertEqual(len(values), len(set(values)), pal)
+
+    def test_contrast(self):
+        # text: WCAG AA, 4.5:1
+        text = [("text", "bg"), ("text", "soft"), ("text", "field"), ("text", "sel"), ("muted", "bg"),
+                ("amber_text", "bg"), ("red", "bg"), ("green", "bg"), ("link", "bg"), ("on_amber", "amber"),
+                ("on_amber", "amber_hover"), ("on_amber", "amber_down"), ("on_danger", "danger"),
+                ("on_danger", "danger_hover"), ("on_danger", "danger_down"), ("text", "red_soft"),
+                ("card_muted", "red_soft"), ("text", "line")]
+        for name, pal in (("light", P.LIGHT), ("dark", P.DARK)):
+            for fg, bg in text:
+                self.assertGreaterEqual(self.ratio(pal[fg], pal[bg]), 4.5, "%s: %s on %s" % (name, fg, bg))
+        # dark only (light keeps its original look): the progress bar against its track, and disabled buttons
+        self.assertGreaterEqual(self.ratio(P.DARK["amber"], P.DARK["track"]), 3)
+        self.assertGreaterEqual(self.ratio(P.DARK["off_text"], P.DARK["off"]), 3)
+
+    def test_choice(self):
+        self.assertEqual(P.theme_choice({}), "system")
+        self.assertEqual(P.theme_choice({"theme": "dark"}), "dark")
+        self.assertEqual(P.theme_choice({"theme": "purple"}), "system")
+        self.assertEqual(P.resolve_theme("light", "dark"), "light")
+        self.assertEqual(P.resolve_theme("dark", "light"), "dark")
+        self.assertEqual(P.resolve_theme("system", "dark"), "dark")
+        self.assertIn(P.system_theme(), ("light", "dark"))
+
+    def test_kde_colours(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "kdeglobals")
+            with open(path, "w") as f:
+                f.write("[General]\nColorScheme=BreezeDark\n\n[Colors:Window]\nBackgroundNormal=32,35,38\n")
+            self.assertTrue(P._kde_dark(path))
+            with open(path, "w") as f:
+                f.write("[Colors:Window]\nBackgroundNormal=239,240,241\n")
+            self.assertFalse(P._kde_dark(path))
+            self.assertIsNone(P._kde_dark(os.path.join(d, "missing")))
+        finally:
+            shutil.rmtree(d)
+
+    def test_dark_badges(self):
+        assets = os.path.join(os.path.dirname(HERE), "assets")
+        for n in ["badge-done"] + ["badge%d%s" % (i, s) for i in (1, 2, 3) for s in ("", "-dim")]:
+            for sfx in ("", "@2x"):
+                self.assertTrue(os.path.exists(os.path.join(assets, "%s-dark%s.png" % (n, sfx))), n)
+
+
 @unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() == 0 and shutil.which("losetup"), "needs Linux, root, losetup")
 class LoopDevice(unittest.TestCase):
     """A real block device, mounted when writing starts: the writer must unmount it, write, and verify."""

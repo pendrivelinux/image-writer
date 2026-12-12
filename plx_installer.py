@@ -228,7 +228,7 @@ def blend_rows(cov, fg, bg):
 
 
 def settings_path():
-    """A tiny JSON file for "Don't show this again"; per user."""
+    """A tiny JSON file for "Don't show this again" and the theme; per user."""
     if W.IS_WIN:
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
         return os.path.join(base, "PendriveLinux Image Writer", "settings.json")
@@ -256,7 +256,7 @@ def save_settings(data):
             json.dump(data, f, indent=2)
         os.replace(tmp, path)
     except OSError:
-        pass                            # only a convenience: the disclaimer just shows again
+        pass                            # only a convenience: the disclaimer shows again, the theme resets
 
 
 def short_name(name, limit=46):
@@ -264,12 +264,122 @@ def short_name(name, limit=46):
     return name if len(name) <= limit else name[: limit - 19] + "…" + name[-18:]
 
 
+# ---------------------------------------------------------------------------------------------- the look
+# Two palettes, the same on Windows, macOS and Linux. Light is the original look. Dark is the PendriveLinux
+# site's: navy background, navy panels, pale text, gold accents. Every text colour is at least 4.5:1 against
+# what it sits on (WCAG AA); disabled buttons are exempt but stay readable.
+#   field      input boxes (drive list, paste box)    on_amber / on_danger   text on the gold / red buttons
+#   danger*    the "Erase and Write" button           red                    error and warning text
+#   card_muted small text inside the red "Erase this drive?" card
+#   track      the progress bar's empty part          sel                    selected text, highlighted list row
+LIGHT = {"bg": "#ffffff", "text": "#18181b", "muted": "#71717a", "line": "#e4e4e7", "soft": "#f4f4f5",
+         "field": "#ffffff", "amber": "#fbb01a", "amber_hover": "#f5a10a", "amber_down": "#e69200",
+         "on_amber": "#18181b", "amber_text": "#b45309", "off": "#eeeef0", "off_text": "#a1a1aa", "track": "#eeeef0",
+         "danger": "#c62828", "danger_hover": "#a91f1f", "danger_down": "#8e1a1a", "on_danger": "#ffffff",
+         "red": "#c62828", "red_soft": "#fdf2f2", "red_line": "#f5c2c2", "card_muted": "#52525b",
+         "green": "#15803d", "link": "#2563eb", "focus": "#93c5fd", "sel": "#cfe3fa"}
+DARK = {"bg": "#071d39", "text": "#e5edf6", "muted": "#9fb3c8", "line": "#24446c", "soft": "#102b4d",
+        "field": "#102b4d", "amber": "#efbd39", "amber_hover": "#f6cc5c", "amber_down": "#dca52a",
+        "on_amber": "#071d39", "amber_text": "#efbd39", "off": "#1a3556", "off_text": "#8197b3", "track": "#24446c",
+        "danger": "#c62828", "danger_hover": "#a91f1f", "danger_down": "#8e1a1a", "on_danger": "#ffffff",
+        "red": "#ff8a8a", "red_soft": "#3a1420", "red_line": "#a8404c", "card_muted": "#c3cfdc",
+        "green": "#4ade80", "link": "#7cb7ff", "focus": "#5b9cf0", "sel": "#2a5788"}
+PALETTES = {"light": LIGHT, "dark": DARK}
+# Plain widgets are switched between themes by colour: each of these has its own value in each palette, so a
+# colour on screen tells which one it is. The other keys belong to widgets that repaint themselves.
+REMAP = ("bg", "text", "muted", "line", "soft", "amber_text", "off", "off_text", "red", "red_soft", "red_line",
+         "card_muted", "green", "link", "focus", "sel")
+THEMES = ("system", "light", "dark")           # the choice in the window; "system" follows the computer's setting
+C = dict(LIGHT)                                # the palette in use (changed in place when the theme changes)
+
+
+def _quiet(cmd):
+    """Output of a small desktop command, or "" (missing, slow or failing). A PyInstaller build points
+    LD_LIBRARY_PATH at its own libraries; the system's commands need the original."""
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        orig = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        if orig is None:
+            env.pop("LD_LIBRARY_PATH", None)
+        else:
+            env["LD_LIBRARY_PATH"] = orig
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=2, env=env,
+                              stdin=subprocess.DEVNULL).stdout.strip()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ""
+
+
+def _kde_dark(path):
+    """KDE: is the window background of the colour scheme in kdeglobals dark?"""
+    try:
+        section = None
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("["):
+                    section = line
+                elif section == "[Colors:Window]" and line.startswith("BackgroundNormal="):
+                    r, g, b = [int(x) for x in line.split("=", 1)[1].split(",")[:3]]
+                    return (0.2126 * r + 0.7152 * g + 0.0722 * b) < 128
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def system_theme():
+    """The computer's light/dark setting: "dark" or "light".
+    Windows: Settings > Personalization > Colors > "Choose your app mode". macOS: Appearance.
+    Linux: the desktop portal's color-scheme (GNOME 42+, KDE Plasma 5.24+, others), then GNOME's settings,
+    then KDE's colour scheme, then a GTK theme named "...-dark"."""
+    if W.IS_WIN:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+                return "light" if winreg.QueryValueEx(k, "AppsUseLightTheme")[0] else "dark"
+        except (OSError, ImportError):
+            return "light"
+    if W.IS_MAC:
+        return "dark" if _quiet(["defaults", "read", "-g", "AppleInterfaceStyle"]).lower() == "dark" else "light"
+    out = _quiet(["gdbus", "call", "--session", "--timeout", "1", "--dest", "org.freedesktop.portal.Desktop",
+                  "--object-path", "/org/freedesktop/portal/desktop", "--method",
+                  "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"])
+    if "uint32 1" in out:
+        return "dark"
+    if "uint32 2" in out:
+        return "light"
+    kde = _kde_dark(os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "kdeglobals"))
+    if kde is not None and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper():
+        return "dark" if kde else "light"
+    if ":dark" in os.environ.get("GTK_THEME", "").lower():
+        return "dark"
+    scheme = _quiet(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"])
+    if "prefer-dark" in scheme:
+        return "dark"
+    if "prefer-light" in scheme:
+        return "light"
+    if scheme:                                   # GNOME-like, no preference: a GTK theme named "...-dark"?
+        gtk = _quiet(["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"])
+        return "dark" if "dark" in gtk.lower() else "light"
+    if kde is not None:
+        return "dark" if kde else "light"
+    return "light"
+
+
+def theme_choice(settings):
+    t = settings.get("theme")
+    return t if t in THEMES else "system"
+
+
+def resolve_theme(choice, system=None):
+    """The palette to use for a choice: light, dark, or (system) whatever the computer is set to."""
+    if choice in PALETTES:
+        return choice
+    return system or system_theme()
+
+
 # ---------------------------------------------------------------------------------------------- the window
-# One light palette on every system, so it looks the same on Windows, macOS and Linux.
-C = {"bg": "#ffffff", "text": "#18181b", "muted": "#71717a", "line": "#e4e4e7", "soft": "#f4f4f5",
-     "amber": "#fbb01a", "amber_hover": "#f5a10a", "amber_down": "#e69200", "amber_text": "#b45309",
-     "off": "#eeeef0", "off_text": "#a1a1aa", "red": "#c62828", "red_hover": "#a91f1f", "red_down": "#8e1a1a",
-     "red_soft": "#fdf2f2", "red_line": "#f5c2c2", "green": "#15803d", "link": "#2563eb", "focus": "#93c5fd"}
 
 
 def gui(selftest=False):
@@ -286,6 +396,11 @@ def gui(selftest=False):
             pass
     root = tk.Tk(className="PendriveLinux-Image-Writer")
     root.title(W.APP)
+    # The theme: Light, Dark, or System (follows the computer, also while running). Chosen in the footer.
+    theme = {"choice": theme_choice(load_settings())}
+    theme["name"] = resolve_theme(theme["choice"])
+    C.clear()
+    C.update(PALETTES[theme["name"]])
     root.configure(bg=C["bg"])
     root.resizable(False, False)
 
@@ -324,17 +439,140 @@ def gui(selftest=False):
     if not W.IS_MAC and "clam" in style.theme_names():
         style.theme_use("clam")                                  # plain and flat on Windows and Linux
     style.configure("TCombobox", padding=6)
-    style.map("TCombobox", fieldbackground=[("readonly", "#ffffff")], selectbackground=[("readonly", "#ffffff")],
-              selectforeground=[("readonly", C["text"])])
+    # ttk parts: the drive list, the license's scroll bar, and (Linux) the message boxes and file dialog.
+    # Light keeps ttk's own colours; dark sets these. What they were is kept so switching back restores them.
+    ttk_dark = {
+        ".": {"background": "bg", "foreground": "text", "fieldbackground": "field", "troughcolor": "bg",
+              "bordercolor": "line", "lightcolor": "soft", "darkcolor": "soft", "selectbackground": "sel",
+              "selectforeground": "text", "insertcolor": "text"},
+        "TButton": {"background": "soft", "foreground": "text", "bordercolor": "line"},
+        "TScrollbar": {"background": "soft", "troughcolor": "bg", "bordercolor": "line", "arrowcolor": "text",
+                       "lightcolor": "soft", "darkcolor": "soft"},
+        "TEntry": {"fieldbackground": "field", "foreground": "text"},
+        "TCombobox": {"background": "soft", "foreground": "text", "arrowcolor": "text", "bordercolor": "line",
+                      "lightcolor": "field", "darkcolor": "field"},
+    }
+    ttk_dark_map = {"TButton": {"background": [("pressed", "line"), ("active", "line")]},
+                    "TScrollbar": {"background": [("pressed", "line"), ("active", "line")]},
+                    "TCombobox": {"background": [("pressed", "line"), ("active", "line")]}}
+    unset = {"arrowcolor": "#000000", "insertcolor": "#000000", "fieldbackground": "#ffffff"}   # clam's built-in
+    ttk_light = {n: {o: style.lookup(n, o) or unset.get(o, "") for o in opts} for n, opts in ttk_dark.items()}
+    ttk_light_map = {n: {o: style.map(n, query_opt=o) for o in opts} for n, opts in ttk_dark_map.items()}
+
+    def style_ttk():
+        if not W.IS_MAC:                   # macOS: Aqua draws these itself, light or dark (see titlebar)
+            dark = theme["name"] == "dark"
+            for n, opts in ttk_dark.items():
+                style.configure(n, **{o: C[k] if dark else ttk_light[n][o] for o, k in opts.items() if dark or ttk_light[n][o]})
+            for n, opts in ttk_dark_map.items():
+                style.map(n, **{o: [(st, C[k]) for st, k in m] if dark else ttk_light_map[n][o] for o, m in opts.items()})
+        # the drive list's own colours: the box, and the list that drops down
+        style.map("TCombobox", fieldbackground=[("readonly", C["field"])], selectbackground=[("readonly", C["field"])],
+                  selectforeground=[("readonly", C["text"])],
+                  foreground=[("disabled", C["off_text"]), ("readonly", C["text"])])
+        for o, k in (("background", "field"), ("foreground", "text"), ("selectBackground", "sel"),
+                     ("selectForeground", "text")):
+            root.option_add("*TCombobox*Listbox." + o, C[k])
+    style_ttk()
+
+    def titlebar(win):
+        """The window's title bar in the theme: dark title bars on Windows 10/11, the Aqua appearance on macOS."""
+        dark = theme["name"] == "dark"
+        win.update_idletasks()                 # (Windows: the window exists only once shown)
+        if W.IS_WIN:
+            try:
+                import ctypes
+                hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+                on = ctypes.c_int(1 if dark else 0)
+                for attr in (20, 19):          # DWMWA_USE_IMMERSIVE_DARK_MODE: 20, or 19 before Windows 10 20H1
+                    if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(on), ctypes.sizeof(on)) == 0:
+                        break
+                ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x27)     # redraw the frame now
+            except Exception:
+                pass
+        elif W.IS_MAC:
+            try:
+                root.tk.call("::tk::unsupported::MacWindowStyle", "appearance", win, "darkaqua" if dark else "aqua")
+            except tk.TclError:
+                pass
+
+    # Switching themes while the window is open: each plain widget's colours are swapped for the same role's
+    # colour in the new palette (see REMAP); widgets with a _theme dict name their roles; the drawn ones
+    # (Button, Bar, Pulse) repaint themselves.
+    COLOR_OPTIONS = ("background", "foreground", "highlightbackground", "highlightcolor", "activebackground",
+                     "activeforeground", "selectcolor", "readonlybackground", "insertbackground", "selectbackground",
+                     "selectforeground", "disabledforeground")
+
+    def repaint(w, swap):
+        roles = getattr(w, "_theme", {})
+        for o in COLOR_OPTIONS:
+            try:
+                v = str(w.cget(o)).lower()
+            except tk.TclError:
+                continue
+            new = C[roles[o]] if o in roles else swap.get(v)
+            if new and new != v:
+                w.configure(**{o: new})
+        if hasattr(w, "retheme"):
+            w.retheme()
+        for child in w.winfo_children():
+            repaint(child, swap)
+
+    def apply_theme(name):
+        if name == theme["name"] or name not in PALETTES:
+            return
+        old = dict(C)
+        theme["name"] = name
+        C.clear()
+        C.update(PALETTES[name])
+        style_ttk()
+        repaint(root, {old[k].lower(): C[k] for k in REMAP})
+        app = getattr(root, "app", None)
+        if app:
+            app.retheme()
+        for w in [root] + [c for c in root.winfo_children() if isinstance(c, tk.Toplevel)]:
+            titlebar(w)
+
+    def choose_theme(choice):
+        theme["choice"] = choice
+        settings = load_settings()
+        settings["theme"] = choice
+        if not selftest:
+            save_settings(settings)
+        apply_theme(resolve_theme(choice, theme.get("system")))
+        app = getattr(root, "app", None)
+        if app:
+            app.show_theme_choice()
+
+    def watch_system():
+        """While on System, look at the computer's setting every few seconds (in the background: on Linux it
+        asks the desktop) and follow it."""
+        found = theme.pop("found", None)
+        if found:
+            theme["system"] = found
+            if theme["choice"] == "system":
+                apply_theme(found)
+        if theme["choice"] == "system" and not theme.get("asking"):
+            theme["asking"] = True
+
+            def ask():
+                try:
+                    theme["found"] = system_theme()
+                finally:
+                    theme["asking"] = False
+            threading.Thread(target=ask, daemon=True).start()
+        root.after(3000, watch_system)
+    root.after(3000, watch_system)
 
     # ---------------------------------------------------------------- small building blocks
     class Button(tk.Label):
         """A flat button that looks the same everywhere (native buttons can't be coloured on macOS)."""
-        KINDS = {"primary": ("amber", "amber_hover", "amber_down", "text"),
-                 "danger": ("red", "red_hover", "red_down", "bg"),
+        KINDS = {"primary": ("amber", "amber_hover", "amber_down", "on_amber"),
+                 "danger": ("danger", "danger_hover", "danger_down", "on_danger"),
                  "plain": ("soft", "line", "line", "text")}
 
         def __init__(self, parent, text, command, kind="plain", big=False):
+            self.kind = kind
             self.colors = [C[k] for k in self.KINDS[kind]]
             self.command, self.enabled, self.inside = command, True, False
             tk.Label.__init__(self, parent, text=text, font=F["big"] if big else F["button"], bg=self.colors[0],
@@ -363,6 +601,11 @@ def gui(selftest=False):
             if self.enabled:
                 self.command()
 
+        def retheme(self):
+            self.colors = [C[k] for k in self.KINDS[self.kind]]
+            self.configure(highlightcolor=C["focus"])
+            self.set(enabled=self.enabled)
+
         def set(self, enabled=None, text=None):
             if text is not None:
                 self.configure(text=text)
@@ -383,10 +626,13 @@ def gui(selftest=False):
             self.frac = max(0.0, min(1.0, frac))
             self.draw()
 
+        def retheme(self):
+            self.draw()
+
         def draw(self):
             w = self.winfo_width()
             self.delete("all")
-            self.create_rectangle(0, 0, w, 8, fill=C["off"], width=0)
+            self.create_rectangle(0, 0, w, 8, fill=C["track"], width=0)
             if self.frac > 0:
                 self.create_rectangle(0, 0, max(4, w * self.frac), 8, fill=C["amber"], width=0)
 
@@ -426,6 +672,12 @@ def gui(selftest=False):
         def running(self):
             return self.job is not None
 
+        def retheme(self):                 # the frames are blended with the background: make them again
+            self.frames = None
+            if self.job:
+                self.stop()
+                self.start()
+
     def label(parent, text="", kind="body", color="text", **kw):
         return tk.Label(parent, text=text, font=F[kind], fg=C[color], bg=parent["bg"], anchor="w", justify="left", **kw)
 
@@ -449,16 +701,19 @@ def gui(selftest=False):
         bar = ttk.Scrollbar(box)
         bar.pack(side="right", fill="y")
         t = tk.Text(box, wrap="word", font=F["small"], fg=C["text"], bg=C["soft"], relief="flat", bd=0,
-                    padx=12, pady=10, yscrollcommand=bar.set)
+                    padx=12, pady=10, yscrollcommand=bar.set, insertbackground=C["text"],
+                    selectbackground=C["sel"], selectforeground=C["text"], highlightthickness=0)
         t.insert("1.0", text)
         t.configure(state="disabled")
         t.pack(side="left", fill="both", expand=True)
         bar.configure(command=t.yview)
         Button(win, "Close", win.destroy).pack(pady=12)
+        titlebar(win)
         win.transient(parent)
         win.grab_set()
 
     def center(win):
+        titlebar(win)
         win.update_idletasks()
         w, h = win.winfo_reqwidth(), win.winfo_reqheight()
         x = (win.winfo_screenwidth() - w) // 2
@@ -487,7 +742,7 @@ def gui(selftest=False):
         link(links, "pendrivelinux.com/image-writer", lambda: webbrowser.open(PAGE_URL)).pack(side="left")
         dont = tk.BooleanVar(value=False)
         tk.Checkbutton(page, text="Don't show this again", variable=dont, font=F["small"], bg=C["bg"], fg=C["text"],
-                       activebackground=C["bg"], selectcolor=C["bg"], highlightthickness=0, bd=0,
+                       activebackground=C["bg"], activeforeground=C["text"], selectcolor=C["bg"], highlightthickness=0, bd=0,
                        anchor="w").pack(anchor="w", pady=(14, 0))
         row = tk.Frame(page, bg=C["bg"])
         row.pack(fill="x", pady=(22, 0))
@@ -518,9 +773,9 @@ def gui(selftest=False):
         card = tk.Frame(win, bg=C["red_soft"], highlightthickness=1, highlightbackground=C["red_line"], padx=14, pady=10)
         card.pack(fill="x", pady=(10, 12))
         label(card, d["name"], "big").pack(anchor="w")
-        label(card, "%s  ·  %s" % (W.human(d["size"]), d["where"]), "small", "muted").pack(anchor="w", pady=(2, 0))
+        label(card, "%s  ·  %s" % (W.human(d["size"]), d["where"]), "small", "card_muted").pack(anchor="w", pady=(2, 0))
         if d.get("mounts") and ", ".join(d["mounts"]) != d["where"]:
-            label(card, "In use as: " + ", ".join(d["mounts"][:3]), "small", "muted").pack(anchor="w")
+            label(card, "In use as: " + ", ".join(d["mounts"][:3]), "small", "card_muted").pack(anchor="w")
         label(win, "Double-check that this is the right drive. Its files can't be recovered after writing.\n"
                    "Not sure? Unplug your other USB drives and try again.", wraplength=400).pack(anchor="w")
         if warning:
@@ -531,7 +786,7 @@ def gui(selftest=False):
         sure = tk.BooleanVar(value=False)
         tk.Checkbutton(win, text="I've checked: erase this drive and write %s" % short_name(image_name, 34),
                        variable=sure, font=F["body"], bg=C["bg"], fg=C["text"], activebackground=C["bg"],
-                       selectcolor=C["bg"], highlightthickness=0, bd=0, anchor="w", wraplength=400, justify="left",
+                       activeforeground=C["text"], selectcolor=C["bg"], highlightthickness=0, bd=0, anchor="w", wraplength=400, justify="left",
                        command=lambda: go.set(enabled=sure.get())).pack(anchor="w", pady=(14, 0))
         row = tk.Frame(win, bg=C["bg"])
         row.pack(fill="x", pady=(18, 0))
@@ -547,7 +802,7 @@ def gui(selftest=False):
         cancel.pack(side="right", padx=(0, 8))
         win.bind("<Escape>", lambda e: done(False))
         win.protocol("WM_DELETE_WINDOW", lambda: done(False))
-        win.update_idletasks()
+        titlebar(win)
         x = root.winfo_rootx() + (root.winfo_width() - win.winfo_reqwidth()) // 2
         y = root.winfo_rooty() + 40
         win.geometry("+%d+%d" % (max(0, x), max(0, y)))
@@ -579,7 +834,8 @@ def gui(selftest=False):
                 label(grid, W.ALGO_NAMES[algo], "small", "muted").grid(row=r, column=0, sticky="w", padx=(0, 10), pady=2)
                 v = tk.StringVar(value="")
                 e = tk.Entry(grid, textvariable=v, font=mono, width=66, relief="flat", bd=0, readonlybackground=C["soft"],
-                             fg=C["text"], state="readonly", highlightthickness=0)
+                             fg=C["text"], state="readonly", highlightthickness=0, selectbackground=C["sel"],
+                             selectforeground=C["text"])
                 e.grid(row=r, column=1, sticky="we", ipady=3)
                 Button(grid, "Copy", lambda v=v: self.copy(v.get())).grid(row=r, column=2, padx=(8, 0), pady=2)
                 self.vars[algo] = v
@@ -596,8 +852,10 @@ def gui(selftest=False):
 
             label(w, "Compare with a checksum from the download page (paste it here):", "body").pack(anchor="w", pady=(14, 4))
             self.paste = tk.StringVar(value=("%s" % app.expect[1]) if app.expect else "")
-            entry = tk.Entry(w, textvariable=self.paste, font=mono, relief="solid", bd=1, fg=C["text"], bg="#ffffff",
-                             highlightthickness=1, highlightcolor=C["focus"], highlightbackground=C["line"])
+            entry = tk.Entry(w, textvariable=self.paste, font=mono, relief="flat", bd=4, fg=C["text"], bg=C["field"],
+                             highlightthickness=1, highlightcolor=C["focus"], highlightbackground=C["line"],
+                             insertbackground=C["text"], selectbackground=C["sel"], selectforeground=C["text"])
+            entry._theme = {"background": "field"}
             entry.pack(fill="x", ipady=5)
             self.result = label(w, "", "body", wraplength=520)
             self.result.pack(anchor="w", pady=(6, 0))
@@ -611,7 +869,7 @@ def gui(selftest=False):
             w.protocol("WM_DELETE_WINDOW", self.close)
             app.start_hashing()
             self.refresh()
-            w.update_idletasks()
+            titlebar(w)
             x = root.winfo_rootx() + (root.winfo_width() - w.winfo_reqwidth()) // 2
             w.geometry("+%d+%d" % (max(0, x), max(0, root.winfo_rooty() + 30)))
             w.grab_set()
@@ -684,7 +942,9 @@ def gui(selftest=False):
             self.hashes = {}                 # (path, size, mtime) -> {algo: hex}: each file is read once
             self.hashing = None              # {"path", "stop", "done", "total"} while a check runs
             self.sum_win = None              # the Checksum window, when open
-            self.badges = {k: picture(k) for k in ["badge-done"] + ["badge%d%s" % (n, s) for n in (1, 2, 3) for s in ("", "-dim")]}
+            self.badges = {k + t: picture(k + t) for t in ("", "-dark")
+                           for k in ["badge-done"] + ["badge%d%s" % (n, s) for n in (1, 2, 3) for s in ("", "-dim")]}
+            self.badge_step = 1
 
             page = tk.Frame(root, bg=C["bg"], padx=26, pady=22)
             page.pack(fill="both", expand=True)
@@ -763,7 +1023,17 @@ def gui(selftest=False):
             foot.grid(row=4, column=0, columnspan=2, sticky="we", pady=(4, 0))
             tk.Frame(foot, bg=C["line"], height=1).pack(fill="x", pady=(0, 10))
             label(foot, "Version %s" % W.VERSION, "small", "muted").pack(side="left")
-            link(foot, "pendrivelinux.com/image-writer", lambda: webbrowser.open(PAGE_URL)).pack(side="right")
+            link(foot, "pendrivelinux.com/image-writer", lambda: webbrowser.open(PAGE_URL)).pack(side="right", padx=(18, 0))
+            look = tk.Frame(foot, bg=C["bg"])
+            look.pack(side="left", padx=(18, 0))
+            label(look, "Theme:", "small", "muted").pack(side="left", padx=(0, 4))
+            self.theme_links = {}
+            for i, (t, name) in enumerate((("system", "System"), ("light", "Light"), ("dark", "Dark"))):
+                if i:
+                    label(look, "\u00b7", "small", "muted").pack(side="left", padx=3)
+                self.theme_links[t] = link(look, name, lambda t=t: theme["choice"] != t and choose_theme(t))
+                self.theme_links[t].pack(side="left")
+            self.show_theme_choice()
 
             root.protocol("WM_DELETE_WINDOW", self.on_close)
             self.update_state()
@@ -774,10 +1044,32 @@ def gui(selftest=False):
 
         # ---- the step badges: done (check), the step you're on (amber), not reached yet (grey)
         def show_badges(self, current):
+            self.badge_step = current
             for n, b in enumerate(self.badge_labels, 1):
                 name = "badge-done" if n < current else "badge%d" % n if n == current else "badge%d-dim" % n
-                if self.badges.get(name):
-                    b.configure(image=self.badges[name])
+                pic = (theme["name"] == "dark" and self.badges.get(name + "-dark")) or self.badges.get(name)
+                if pic:
+                    b.configure(image=pic)
+
+        # ---- the theme: System / Light / Dark in the footer, the chosen one in plain text
+        def show_theme_choice(self):
+            for t, l in self.theme_links.items():
+                if t == theme["choice"]:
+                    l.configure(font=F["small"], fg=C["text"], cursor="arrow")
+                else:
+                    l.configure(font=F["link"], fg=C["link"], cursor="hand2")
+
+        def retheme(self):
+            self.show_badges(self.badge_step)
+            self.show_theme_choice()
+            if not self.job:
+                self.update_state()
+            try:                                         # the drive list's drop-down, if it was opened already
+                pop = str(root.tk.call("ttk::combobox::PopdownWindow", str(self.drive_box)))
+                root.tk.call(pop + ".f.l", "configure", "-background", C["field"], "-foreground", C["text"],
+                             "-selectbackground", C["sel"], "-selectforeground", C["text"])
+            except tk.TclError:
+                pass
 
         # ---- image
         def pick_image(self):

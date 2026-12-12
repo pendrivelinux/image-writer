@@ -103,11 +103,22 @@ Unsigned builds work, but show the warnings above.
 
 ## The look
 
-One light palette on every system: white background, the icon's amber for the one main button, and red only for erasing. The buttons are drawn by the program, so they look the same on Windows, macOS and Linux. Text uses each system's own font.
+Two themes, the same on every system:
+- **Light:** white background, the icon's amber for the one main button, and red only for erasing.
+- **Dark:** the PendriveLinux site's colours: navy background (`#071d39`), navy panels (`#102b4d`), pale text (`#e5edf6`), and gold (`#efbd39`) for the step badges and the Write button. Erasing stays red, with white text on the Erase button and a lighter red for warning text, so it reads well on navy.
 
-The step badges are pictures in `assets/` (`badge1-3.png`, `-dim` for steps not reached yet, `badge-done.png`), at normal size and @2x for high-DPI screens. To restyle them, run `python3 tools/make-art.py [FONT.ttf]` (needs Pillow). They're drawn in Archivo Black (SIL Open Font License); only the pictures ship, not the font.
+**Theme: System · Light · Dark** at the bottom of the window picks one. **System** is the default: it follows the computer's light/dark setting, and switches when that setting changes while the program is open.
+- **Windows 10/11:** Settings > Personalization > Colors > "Choose your app mode". The title bar turns dark too.
+- **Linux:** the desktop's color scheme, read through the desktop portal (GNOME 42+, KDE Plasma 5.24+), or else GNOME's `color-scheme` setting, KDE's colour scheme, or a GTK theme named `…-dark`.
+- **macOS:** Appearance (Light/Dark), including the title bar.
 
-The "Don't show this again" choice is stored in `%LOCALAPPDATA%\PendriveLinux Image Writer\settings.json` on Windows, `~/Library/Application Support/PendriveLinux Image Writer/settings.json` on macOS, and `~/.config/pendrivelinux-image-writer/settings.json` on Linux.
+Every text colour meets WCAG AA contrast (4.5:1) against what it sits on in both themes; `tests/` checks this.
+
+The buttons are drawn by the program, so they look the same on Windows, macOS and Linux. Text uses each system's own font.
+
+The step badges are pictures in `assets/` (`badge1-3.png`, `-dim` for steps not reached yet, `badge-done.png`, and a `-dark` version of each for the dark theme), at normal size and @2x for high-DPI screens. To restyle them, run `python3 tools/make-art.py [FONT.ttf]` (needs Pillow). They're drawn in Archivo Black (SIL Open Font License); only the pictures ship, not the font.
+
+The theme and the "Don't show this again" choice are stored in `%LOCALAPPDATA%\PendriveLinux Image Writer\settings.json` on Windows, `~/Library/Application Support/PendriveLinux Image Writer/settings.json` on macOS, and `~/.config/pendrivelinux-image-writer/settings.json` on Linux.
 
 ## How it was made
 
